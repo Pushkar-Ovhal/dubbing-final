@@ -3,7 +3,7 @@
 import json
 import re
 from typing import List
-
+import asyncio
 import httpx
 from bs4 import BeautifulSoup
 
@@ -65,7 +65,7 @@ class GoogleTranslator:
         if response.status_code != 200:
             raise Exception(f"RPC HTTP Error: {response.status_code}")
 
-        return self._parse_rpc_response(response.text)
+        return await self._parse_rpc_response(response.text)
 
     async def _translate_scrape(self, text, source, target):
         """Method 2: Web scraping. Simple fallback."""
@@ -109,18 +109,32 @@ class GoogleTranslator:
             console.error(f"All translation methods failed: {e}")
             return text
 
-    async def translate_batch(self, texts: List[str], target: str, source: str = "auto") -> List[str]:
-        """Translate a batch of texts, falling back to individual translation if batch fails."""
-        delimiter = "\n\n|||\n\n"
-        combined = delimiter.join([t if t.strip() else " " for t in texts])
+    async def translate_batch(
+        self,
+        texts: List[str],
+        target: str,
+        source: str = "auto",
+    ) -> List[str]:
+        """Translate texts with limited concurrency."""
 
-        translated_combined = await self.translate(combined, source=source, target=target)
-        results = [t.strip() for t in translated_combined.split(delimiter.strip())]
+        semaphore = asyncio.Semaphore(5)
 
-        if len(results) != len(texts):
-            results = [await self.translate(t, source=source, target=target) for t in texts]
+        async def translate_one(text: str):
+            async with semaphore:
+                result = await self.translate(
+                    text,
+                    source=source,
+                    target=target,
+                )
+                await asyncio.sleep(0.2)
+                return result
 
-        return results
+        tasks = [
+            translate_one(text)
+            for text in texts
+        ]
+
+        return await asyncio.gather(*tasks)
 
     async def close(self):
         await self.client.aclose()
