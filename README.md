@@ -1,224 +1,156 @@
-# youtube-auto-dub
+# YouTube Auto Sub/Dub Studio 🎙️🎬
 
-[![CI](https://github.com/mangodxd/youtube-auto-dub/actions/workflows/ci.yml/badge.svg)](https://github.com/mangodxd/youtube-auto-dub/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+An automated pipeline to download, transcribe, translate, and dub YouTube videos. The system takes any video from YouTube, translates the audio into natural-sounding English speech (using Edge TTS), and generates a high-quality dubbed video with optional burnt-in subtitles.
 
-A Python pipeline that takes a YouTube URL and spits out a dubbed/subtitled video. Feed it a link, pick a target language, and it handles the rest — downloading, transcribing, translating, synthesizing speech, and rendering the final video.
-
-We built this because existing tools were either too manual, too expensive, or too locked-in. This one runs locally, stays free, and gives you full control over the output.
+Developer: **Pushkar Ovhal**
 
 ---
 
-## How it works
+## 🌟 Key Features
 
-```
-YouTube URL → Download → Transcribe (Whisper) → Chunk → Translate → TTS → Mix → Render
-```
-
-1. **Download** — pulls video and audio via `yt-dlp`
-2. **Transcribe** — runs Whisper ASR to get timestamped text
-3. **Chunk** — splits transcript into natural speech segments (respects silence gaps, max 10s)
-4. **Translate** — sends segments to Google Translate (RPC method, falls back to scraping)
-5. **TTS** — synthesizes each segment using Edge TTS with the appropriate voice
-6. **Mix** — overlays TTS audio on top of the original, ducked by 12dB
-7. **Render** — burns subtitles and/or swaps the audio track via FFmpeg
+- **Automated Media Downloader**: Wraps `yt-dlp` to download the best quality video and extracts standard 24kHz mono audio tracks with `FFmpeg`.
+- **Advanced Speech Recognition**: Employs `faster-whisper` (utilizing GPU/CUDA if available) to extract timestamped dialogue segments.
+- **Smart Chunking**: A silence-aware pacing algorithm that automatically groups tiny speech segments (up to 10s max, <0.8s silence gap) for natural translation phrasing and readable subtitles.
+- **No-Key Translation**: Features a resilient translation client with a primary Google Translate RPC model and a BeautifulSoup mobile scraping fallback.
+- **High-Concurrency TTS**: Uses Microsoft Edge's TTS API via `edge-tts` to generate translation audio clips concurrently using `asyncio.gather` for rapid processing.
+- **Precision Audio Mixing**: Uses `pydub` to mix and overlay dubbed audio tracks on top of original audio, maintaining video duration sync.
+- **Final Video Rendering**: Compiles everything back into an MP4 container, burning in SRT subtitles if requested.
+- **Rich Terminal Interface**: Built with `rich` to show beautiful tables, real-time status spinners, and progress details.
 
 ---
 
-## Getting started
+## 📐 Architecture & Workflow
 
-### Prerequisites
+The pipeline runs sequentially inside a linear processing loop, sharing a `ProjectContext` state across different subsystems:
 
-- Python 3.10+
-- FFmpeg in your PATH
-- (Optional) CUDA for faster Whisper inference
+```mermaid
+graph TD
+    CLI["CLI Entrypoint (cli.py / main.py)"] --> Pipeline["Pipeline Orchestrator (pipeline.py)"]
+    Pipeline --> YT["YouTube Downloader (youtube.py)"]
+    Pipeline --> Whisper["Whisper Transcriber (faster-whisper)"]
+    Pipeline --> Chunking["Speech Chunking (media.py)"]
+    Pipeline --> Trans["Translation Engine (googlev4.py)"]
+    Pipeline --> TTS["TTS Generator (tts.py)"]
+    Pipeline --> AudioMix["Audio Mixer & SRT (media.py)"]
+    Pipeline --> FFmpeg["FFmpeg Video Renderer (media.py)"]
 
+    YT -.-> |yt-dlp| ExternalYT((YouTube Video))
+    Whisper -.-> |PyTorch / CUDA| AudioFile[(wav Audio)]
+    Trans -.-> |Google RPC Fallback| GoogleTranslate((Google Translate))
+    TTS -.-> |edge-tts| MicrosoftTTS((Edge TTS API))
+    AudioMix -.-> |pydub| WAVOut[(final_dub.wav)]
+    FFmpeg -.-> |ffmpeg binary| MP4Out[(Final Output Video)]
+```
+
+---
+
+## 🛠️ Prerequisites & Installation
+
+### 1. System Requirements
+- **Python**: `>= 3.10`
+- **FFmpeg**: Must be installed on your system and added to your system's `PATH`.
+- **Hardware (Optional but Recommended)**: A CUDA-enabled NVIDIA GPU with proper PyTorch drivers dramatically speeds up the transcription step.
+
+### 2. Download and Setup
+
+Clone the repository and navigate to its directory:
 ```bash
-# macOS
-brew install ffmpeg
-
-# Ubuntu/Debian
-sudo apt install ffmpeg
-
-# Windows — grab a build from https://ffmpeg.org/download.html
+git clone https://github.com/Pushkar-Ovhal/dubbing-final.git
+cd dubbing-final
 ```
 
-### Install
-
+Install the dependencies:
 ```bash
-pip install youtube-auto-dub
+pip install -r requirements.txt
 ```
 
-Or install from source:
-
+Alternatively, you can install the pipeline as an editable python package:
 ```bash
-git clone https://github.com/mangodxd/youtube-auto-dub.git
-cd youtube-auto-dub
-pip install .
+pip install -e .
 ```
 
-For GPU support:
+---
+
+## 🚀 Usage
+
+You can run the script using the executable command (if installed via pip) or directly using Python.
+
+### CLI Syntax
 ```bash
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+yt-dub "<YOUTUBE_URL>" [OPTIONS]
+# OR
+python main.py "<YOUTUBE_URL>" [OPTIONS]
+# OR
+python -m dub_agent "<YOUTUBE_URL>" [OPTIONS]
 ```
 
----
+### Options
+| Option | Short | Description | Default |
+| :--- | :--- | :--- | :--- |
+| `--female` | `-f` | Use female voice for the English dubbing. | **Active by default** |
+| `--male` | `-m` | Use male voice for the English dubbing. | - |
+| `--sub` | `-s` | Include English subtitles burnt into the output video. | Disabled (dub only) |
+| `--whisper_model` | `-wm` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`). | `large-v3` |
+| `--browser` | `-b` | Extract cookies from browser (`chrome`, `edge`, `firefox`) to bypass YouTube's bot-detection. | None |
 
-## Usage
+### Examples
 
+**Default Dubbing (Female Voice, No Subtitles):**
 ```bash
-# English dubbing (default, using female voice, no subtitles)
-yt-dub "https://youtube.com/watch?v=VIDEO_ID"
-
-# Or via python -m
-python -m dub_agent "https://youtube.com/watch?v=VIDEO_ID"
-
-# Or legacy entry point (still works)
-python main.py "https://youtube.com/watch?v=VIDEO_ID"
-
-# Use male voice for English dubbing
-yt-dub "https://youtube.com/watch?v=VIDEO_ID" -m
-
-# Include subtitles in addition to dubbing
-yt-dub "https://youtube.com/watch?v=VIDEO_ID" -s
-
-# Age-restricted or private video — pull cookies from your browser
-yt-dub "https://youtube.com/watch?v=VIDEO_ID" --browser chrome
+yt-dub "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
-### All options
-
-| Flag | Short | Description |
-|------|-------|-------------|
-| `url` | | YouTube URL (required) |
-| `--female` | `-f` | Use female voice for English dubbing (default) |
-| `--male` | `-m` | Use male voice for English dubbing |
-| `--sub` | `-s` | Include subtitles in the output video (default: no subtitles) |
-| `--whisper_model` | `-wm` | Whisper model (tiny, base, small, medium, large-v3) (Default: large-v3) |
-| `--browser` | `-b` | Cookie source: `chrome`, `edge`, `firefox` |
-
----
-
-## Language & voice config
-
-English voices are mapped in `language_map.json` inside the package under the `"en"` key. You can edit it to change the default female and male voices used for dubbing:
-
-```json
-{
-  "en": {
-    "name": "en-AU",
-    "voices": {
-      "male": [
-        "en-AU-WilliamMultilingualNeural",
-        "en-US-GuyNeural"
-      ],
-      "female": [
-        "en-US-AvaNeural",
-        "en-US-AriaNeural"
-      ]
-    }
-  }
-}
-```
-
----
-
----
-
-## Project structure
-
-```
-youtube-auto-dub/
-├── pyproject.toml           # Package config, dependencies, CLI entry
-├── main.py                 # Legacy entry point (thin wrapper)
-├── language_map.json       # (root copy kept for reference)
-└── dub_agent/              # Installable Python package
-    ├── __init__.py         # Package version
-    ├── __main__.py         # python -m dub_agent support
-    ├── cli.py              # Thin CLI adapter (argparse → pipeline)
-    ├── pipeline.py         # Pipeline orchestration logic
-    ├── models.py           # Dataclasses (SubtitleSegment, ProjectContext)
-    ├── youtube.py          # yt-dlp wrapper, audio extraction
-    ├── media.py            # Chunking, SRT, mixing, FFmpeg render
-    ├── googlev4.py         # Google Translate (RPC + scrape fallback)
-    ├── tts.py              # Edge TTS synthesis with retry
-    ├── transcriber.py      # Whisper transcription + device manager
-    ├── renderer.py         # FFmpeg helper utilities
-    ├── segmenter.py        # Smart segmentation (dynamic chunking)
-    ├── config.py           # Config manager, language data loading
-    ├── exceptions.py       # Custom exception hierarchy
-    ├── utils.py            # General-purpose utilities
-    ├── engine.py           # Legacy AI Engine (preserved for BC)
-    └── language_map.json   # Language → voice mappings (package data)
-├── tests/
-│   ├── test_models.py      # Model dataclass tests
-│   ├── test_googlev4.py    # Translation shortcut tests (no network)
-│   └── test_tts.py         # Voice lookup tests
-.tests/
-├── .github/workflows/
-│   └── ci.yml              # Ruff lint + pytest on 3.10, 3.11, 3.12
-├── .cache/                 # Downloaded videos (persists between runs)
-├── output/                 # Final rendered videos
-└── temp/                   # Intermediate files (cleared each run)
-```
-
----
-
-## Known issues & workarounds
-
-**FFmpeg not found**
-Add FFmpeg to your system PATH. Run `ffmpeg -version` to verify.
-
-**CUDA out of memory**
-Switch to a smaller model: `--whisper_model tiny` or `--whisper_model base`. The pipeline auto-selects `base` on CPU and `small` on GPU if you don't specify.
-
-**Translation splitting wrong**
-The batch translator joins segments with a delimiter and splits on it after. If the translated text collapses the delimiter, it falls back to translating each segment individually. Slower but accurate.
-
-**YouTube rate-limited or auth errors**
-Close your browser fully before running with `--browser chrome`. If that still fails, export a `cookies.txt` file via a browser extension and pass it with `yt-dlp`'s `--cookies` option directly (you'd need to patch `youtube.py` for now — PRs welcome).
-
-**TTS file too small / silent audio**
-Usually a bad language code or a voice that's region-restricted. Double check your `language_map.json` entry and try the other gender.
-
----
-
-## What we're working on
-
-- **Speaker diarization** — using `pyannote.audio` to detect multiple speakers and assign them distinct voices
-- **Background music separation** — `Demucs` integration to preserve BGM while replacing only the vocals
-- **Voice conversion (RVC)** — optional post-processing to match the original speaker's voice characteristics
-
-On the backlog:
-- Batch mode for playlists/channels
-- Local LLM translation (Llama 3 / Mistral) for offline/private use
-- Web UI via Gradio or Streamlit
-- Better lip-sync timing (stretch/compress TTS clips to fit original segment duration)
-
----
-
-## Contributing
-
-Issues and PRs are open. If you're adding a new language to `language_map.json`, please include both a male and female voice where Edge TTS supports it.
-
+**Male Voice with Subtitles and Small Whisper Model:**
 ```bash
-# Dev install
-pip install -e ".[dev]"
+yt-dub "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -m -s -wm small
+```
 
-# Run tests
-pytest tests/ -v
-
-# Lint
-ruff check .
+**Bypassing age/bot restrictions using Chrome cookies:**
+```bash
+yt-dub "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --browser chrome
 ```
 
 ---
 
-## License
+## 📁 Directory Structure
 
-MIT. See [LICENSE](LICENSE).
+```
+├── dub_agent/
+│   ├── __init__.py
+│   ├── __main__.py
+│   ├── cli.py             # CLI Arguments parsing & Setup
+│   ├── config.py          # Configuration and Voice presets
+│   ├── engine.py          # Base pipeline execution classes
+│   ├── exceptions.py      # Custom pipeline exception handlers
+│   ├── googlev4.py        # Robust translation module
+│   ├── language_map.json  # Supported TTS voices per language
+│   ├── media.py           # Audio/Video editing & FFmpeg wrappers
+│   ├── models.py          # Dataclasses & Shared directories config
+│   ├── pipeline.py        # Main workflow orchestrator
+│   ├── renderer.py        # Rendering utilities
+│   ├── segmenter.py       # Speech/timing division
+│   ├── transcriber.py     # Whisper API/Local transcriber
+│   ├── tts.py             # Microsoft Edge TTS async wrapper
+│   ├── ui.py              # Console rendering via Rich
+│   └── utils.py           # Helper methods
+├── tests/                 # Unit/Integration tests
+├── main.py                # Legacy launcher
+├── pyproject.toml         # Python packaging specs
+├── requirements.txt       # Project dependencies
+└── README.md              # Project documentation
+```
 
 ---
 
-*Built by Nguyen Cong Thuan Huy ([@mangodxd](https://github.com/mangodxd))*
+## 🤝 Acknowledgements & Credits
+
+- Cookie verification referred from **[mangodxd]**.
+
+---
+
+## 📄 License
+
+This project is licensed under the MIT License - see the `pyproject.toml` file for details.
+
+Developed with ❤️ by **[Pushkar Ovhal](https://github.com/Pushkar-Ovhal)**.
+
